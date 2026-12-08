@@ -61,8 +61,8 @@
 # glitchtip/glitchtip:v5.0.8
 # glitchtip/glitchtip:v4.2.10
 
-postgres:17.12-trixie
-postgres:18.7-trixie
+# postgres:17.12-trixie
+# postgres:18.7-trixie
 
 # nginx:latest
 # node:12.22.12
@@ -117,6 +117,7 @@ postgres:18.7-trixie
 # nginx:1.29.1-alpine
 # nginx:1.30.4-alpine3.24
 # nginx:1.30.6-alpine
+nginx:1.30.8-alpine
 
 # postgres:14.19-bookworm
 # redis:6.2.20-alpine
