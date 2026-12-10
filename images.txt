@@ -76,7 +76,7 @@
 # metabase/metabase:v0.55.9.3
 # metabase/metabase:v0.57.7.4
 # metabase/metabase:v0.63.1
-metabase/metabase:v0.65.9
+metabase/metabase:v0.65.9.2
 
 # rabbitmq:3.11.13-management
 
