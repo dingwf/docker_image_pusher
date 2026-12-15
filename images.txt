@@ -42,6 +42,8 @@
 # python:3.12.15-slim-bookworm
 # python:3.12.15-trixie
 # python:3.12.15-slim-trixie
+python:3.12.16-trixie
+python:3.12.16-slim-trixie
 
 # python:3.13.12
 # python:3.13.12-slim
@@ -76,7 +78,7 @@
 # metabase/metabase:v0.55.9.3
 # metabase/metabase:v0.57.7.4
 # metabase/metabase:v0.63.1
-metabase/metabase:v0.64.11.1
+# metabase/metabase:v0.64.11.1
 
 # rabbitmq:3.11.13-management
 
