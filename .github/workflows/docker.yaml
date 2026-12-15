@@ -15,8 +15,7 @@ env:
   ALIYUN_REGISTRY_USER: "${{ secrets.ALIYUN_REGISTRY_USER }}"
   ALIYUN_REGISTRY_PASSWORD: "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}"
 
-  # 扩容盘挂载点：containerd / docker / skopeo 的落盘目录都重定向到这里，
-  # 避免镜像层写入被撑爆的根分区（/var/lib/containerd 是本次报错的元凶）
+  # 自建大盘挂载点：containerd / docker / skopeo 落盘目录全部重定向到这里
   BUILD_DISK: /mnt/build-disk
   SKOPEO_TMP: /mnt/build-disk/skopeo-tmp
 
@@ -33,42 +32,52 @@ jobs:
         echo "=============================================================================="
         df -hT
         echo "=============================================================================="
+        lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
 
-    # 轻量预清理：先腾出一些空间，避免扩容动作本身因空间不足失败
-    - name: Quick cleanup before maximize
+    # 轻量预清理：先腾出空间，避免后续操作因根分区不足失败
+    - name: Quick cleanup
       run: |
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true
-        sudo apt-get clean || true
         df -hT
 
-    # 扩容：挂到独立挂载点，而不是直接挂 /var/lib/docker
-    - name: Maximize build space
-      uses: easimon/maximize-build-space@master
-      with:
-        root-reserve-mb: 2048
-        swap-size-mb: 128
-        remove-dotnet: 'true'
-        remove-haskell: 'true'
-        remove-android: 'true'
-        remove-codeql: 'true'
-        build-mount-path: '/mnt/build-disk'
+    # 手动挂载 runner 上的空闲磁盘（通常 /dev/sdb，约 150GB），
+    # 不依赖 easimon/maximize-build-space（该 action 在新版 runner 上不可靠）
+    - name: Mount extra disk
+      run: |
+        set -euo pipefail
+        sudo mkdir -p "$BUILD_DISK"
+        # 自动探测一块容量 > 50GB 且未挂载的空盘
+        DEV=$(lsblk -o NAME,SIZE,MOUNTPOINT -b -n \
 
-    # 关键一步：把 containerd / docker / skopeo 的落盘目录全部指向大盘
+              | awk '$3=="" && $2>50000000000 {print "/dev/"$1; exit}')
+        if [ -z "$DEV" ]; then
+          echo "::error::no free disk found to mount"
+          lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
+          exit 1
+        fi
+        echo "using device: $DEV"
+        sudo mkfs.ext4 -F "$DEV"
+        sudo mount "$DEV" "$BUILD_DISK"
+        echo "=============================================================================="
+        df -hT
+
+    # 关键：把 containerd / docker 的存储目录指向大盘
+    # （报错路径 /var/lib/containerd/... 就在这里）
     - name: Redirect containerd and docker storage to build disk
       run: |
         set -euo pipefail
         sudo mkdir -p "$BUILD_DISK/containerd" "$BUILD_DISK/docker" "$SKOPEO_TMP"
         sudo chmod 1777 "$SKOPEO_TMP"
 
-        # containerd 内容存储（报错路径 /var/lib/containerd/... 就在这里）
-        if [ -f /etc/containerd/config.toml ]; then
-          sudo cp /etc/containerd/config.toml /etc/containerd/config.toml.bak
-        fi
+        # containerd 内容存储
         sudo mkdir -p /etc/containerd
-        if ! sudo grep -q '^root = ' /etc/containerd/config.toml 2>/dev/null; then
-          printf '\nroot = "%s/containerd"\n' "$BUILD_DISK" | sudo tee -a /etc/containerd/config.toml
-        else
+        if [ ! -f /etc/containerd/config.toml ]; then
+          sudo containerd config default | sudo tee /etc/containerd/config.toml >/dev/null
+        fi
+        if sudo grep -q '^root = ' /etc/containerd/config.toml; then
           sudo sed -i "s|^root = .*|root = \"$BUILD_DISK/containerd\"|" /etc/containerd/config.toml
+        else
+          printf '\nroot = "%s/containerd"\n' "$BUILD_DISK" | sudo tee -a /etc/containerd/config.toml
         fi
 
         # docker data-root
@@ -79,10 +88,13 @@ jobs:
         }
         EOF
 
-        # 重启服务，让新存储路径生效
+        # 重启服务让新路径生效
         sudo systemctl restart containerd || sudo service containerd restart
         sudo systemctl restart docker   || sudo service docker restart
+        sleep 3
         sudo docker info | grep -i "Docker Root Dir" || true
+        echo "=============================================================================="
+        df -hT
 
     - name: Free up disk space complete
       run: |
@@ -95,27 +107,39 @@ jobs:
       uses: actions/checkout@v5
 
     # 说明：本流程只用 skopeo 做 registry-to-registry 直传，不构建镜像，
-    # 因此不再使用 docker/setup-buildx-action（它会额外拉取 buildkit 镜像占盘）。
+    # 因此不使用 docker/setup-buildx-action（它会额外拉 buildkit 镜像占盘）。
 
-    - name: Install skopeo and cosign
+    # 用静态二进制安装 skopeo / cosign，完全不走 apt，
+    # 避免写 /var/cache/apt 索引时再次触发 no space left on device
+    - name: Install skopeo and cosign (static binaries)
       run: |
         set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install -y skopeo
+        export TMPDIR="$BUILD_DISK/tmp"
+        mkdir -p "$TMPDIR"
 
-        # --preserve-digests 需要 skopeo >= 1.15，低版本会直接报未知参数
+        SKOPEO_VER=1.17.0
+        echo "downloading skopeo ${SKOPEO_VER}"
+        curl -sSL --retry 3 \
+          "https://github.com/containers/skopeo/releases/download/v${SKOPEO_VER}/skopeo-linux-amd64" \
+          -o "$TMPDIR/skopeo"
+        sudo install -m 0755 "$TMPDIR/skopeo" /usr/local/bin/skopeo
+        rm -f "$TMPDIR/skopeo"
         skopeo --version
-        SKOPEO_VER=$(skopeo --version | awk '{print $3}')
-        if [ "$(printf '%s\n' 1.15 "$SKOPEO_VER" | sort -V | head -n1)" != "1.15" ]; then
-          echo "::error::skopeo $SKOPEO_VER 过低，--preserve-digests 需要 >= 1.15"
+
+        # --preserve-digests 需要 skopeo >= 1.15
+        SKOPEO_ACTUAL=$(skopeo --version | awk '{print $3}')
+        if [ "$(printf '%s\n' 1.15 "$SKOPEO_ACTUAL" | sort -V | head -n1)" != "1.15" ]; then
+          echo "::error::skopeo $SKOPEO_ACTUAL 过低，--preserve-digests 需要 >= 1.15"
           exit 1
         fi
 
-        # cosign 用于跟随复制签名（可选，失败不影响主流程）
         COSIGN_VER=2.4.1
-        curl -sSL "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VER}/cosign-linux-amd64" \
-          -o /usr/local/bin/cosign
-        sudo chmod +x /usr/local/bin/cosign
+        echo "downloading cosign ${COSIGN_VER}"
+        curl -sSL --retry 3 \
+          "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VER}/cosign-linux-amd64" \
+          -o "$TMPDIR/cosign"
+        sudo install -m 0755 "$TMPDIR/cosign" /usr/local/bin/cosign
+        rm -f "$TMPDIR/cosign"
         cosign version || true
 
     - name: Build and push image Aliyun
@@ -129,7 +153,7 @@ jobs:
           docker login --username "$ALIYUN_REGISTRY_USER" --password-stdin "$ALIYUN_REGISTRY"
 
         # 公共参数：
-        #   --preserve-digests  强制目标与源逐字节同 manifest digest，宁可报错也不静默重建
+        #   --preserve-digests  目标与源逐字节同 manifest digest，宁可报错也不静默重建
         #   --tmp-dir           临时层写入大盘，避免根分区被写满
         SKOPEO_COMMON_ARGS=(--retry-times 3 --preserve-digests --tmp-dir "$SKOPEO_TMP")
 
