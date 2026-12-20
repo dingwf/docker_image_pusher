@@ -42,8 +42,8 @@
 # python:3.12.15-slim-bookworm
 # python:3.12.15-trixie
 # python:3.12.15-slim-trixie
-python:3.12.16-trixie
-python:3.12.16-slim-trixie
+# python:3.12.16-trixie
+# python:3.12.16-slim-trixie
 
 # python:3.13.12
 # python:3.13.12-slim
@@ -161,6 +161,10 @@ python:3.12.16-slim-trixie
 # timberio/vector:0.58.0-alpine
 
 # alpine:3.24
+
+ghcr.io/immich-app/immich-machine-learning:v4.0.0
+ghcr.io/immich-app/immich-server:v4.0.0
+ghcr.io/immich-app/postgres:19-vectorchord1.5.0-upgrade
 
 
 
